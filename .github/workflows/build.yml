@@ -15,12 +15,10 @@ jobs:
           sudo docker image prune --all --force || true
           df -h
 
-      - name: Configure zram and 24GB Swap
+      - name: Configure 24GB Swap
         run: |
-          sudo apt-get update
-          sudo apt-get install -y zram-tools
-          echo -e "ALGO=zstd\nPERCENT=60" | sudo tee /etc/default/zramswap
-          sudo service zramswap reload || true
+          sudo swapoff -a
+          sudo rm -f /swapfile
           sudo fallocate -l 24G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
@@ -31,6 +29,7 @@ jobs:
 
       - name: Install Build Dependencies
         run: |
+          sudo apt-get update
           sudo apt-get install -y \
             bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
             git git-lfs gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
