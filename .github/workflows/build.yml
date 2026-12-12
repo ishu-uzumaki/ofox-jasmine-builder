@@ -44,11 +44,18 @@ jobs:
           git config --global user.name "Vishal"
           git config --global user.email "vishal@users.noreply.github.com"
 
-      - name: Sync OrangeFox fox_16.0 Manifest
+      - name: Sync OrangeFox Manifest
         run: |
           mkdir -p ~/orangefox_16
           cd ~/orangefox_16
-          repo init -u https://gitlab.com/OrangeFox/sync.git -b fox_16.0 --depth=1
+          git ls-remote --heads https://gitlab.com/OrangeFox/sync.git
+          if git ls-remote --exit-code --heads https://gitlab.com/OrangeFox/sync.git fox_16.0 >/dev/null 2>&1; then
+            MANIFEST_BRANCH="fox_16.0"
+          else
+            MANIFEST_BRANCH="fox_14.1"
+          fi
+          echo "Using OrangeFox manifest branch: $MANIFEST_BRANCH"
+          repo init -u https://gitlab.com/OrangeFox/sync.git -b "$MANIFEST_BRANCH" --depth=1
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
           git clone https://github.com/iamimmanuelraj/ofox_device_xiaomi_jasmine_sprout.git -b fox_16.0 device/xiaomi/jasmine_sprout
 
@@ -61,7 +68,7 @@ jobs:
           export GOGC=40
           export GOMEMLIMIT=11GiB
           source build/envsetup.sh
-          lunch twrp_jasmine_sprout-bp2a-eng
+          lunch twrp_jasmine_sprout-bp2a-eng || lunch twrp_jasmine_sprout-ap2a-eng || lunch twrp_jasmine_sprout-eng
           mka -j2 adbd bootimage
 
       - name: Upload Built OrangeFox Image
