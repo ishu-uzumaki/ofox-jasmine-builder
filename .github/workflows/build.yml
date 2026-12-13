@@ -9,62 +9,123 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Free Disk Space
+      - name: Maximize Free Disk Space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/.ghcup \
+            /usr/share/swift \
+            /usr/local/graalvm \
+            /usr/share/miniconda \
+            /usr/local/lib/node_modules \
+            /opt/az \
+            /usr/lib/google-cloud-sdk
           sudo docker image prune --all --force || true
-          df -h
+          sudo apt-get clean
+          df -h /
 
-      - name: Configure 32GB Swap
+      - name: Configure 20GB Swap & Protect Runner Agent
         run: |
-          sudo swapoff -a
-          sudo rm -f /swapfile
-          sudo fallocate -l 32G /swapfile
+          sudo swapoff -a || true
+          sudo rm -f /swapfile /mnt/swapfile
+          sudo fallocate -l 20G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
-          sudo sysctl vm.swappiness=85
-          sudo sysctl vm.overcommit_memory=1
+          sudo sysctl -w vm.swappiness=60
+          sudo sysctl -w vm.vfs_cache_pressure=150
+          sudo sysctl -w vm.overcommit_memory=1
+          for pid in $(pgrep -f "Runner\.(Listener|Worker)"); do
+            echo -1000 | sudo tee /proc/$pid/oom_score_adj >/dev/null || true
+          done
           free -h
+          df -h /
 
       - name: Install Build Dependencies
         run: |
+          export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
-            git git-lfs gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
-            lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses5-dev \
-            libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush \
-            rsync schedtool squashfs-tools xsltproc zip zlib1g-dev \
-            python3 python-is-python3 aria2
-          mkdir -p ~/bin
-          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
-          chmod a+x ~/bin/repo
-          echo "$HOME/bin" >> $GITHUB_PATH
+            bc bison build-essential ccache cpio curl flex fontconfig \
+            g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick \
+            lib32ncurses5-dev lib32readline-dev lib32z1-dev libelf-dev \
+            libgl1-mesa-dev liblz4-tool libncurses5 libncurses5-dev \
+            libsdl1.2-dev libssl-dev libx11-dev libxml2 libxml2-utils \
+            lz4 lzop pngcrush python3 python-is-python3 rsync schedtool \
+            squashfs-tools unzip xsltproc zip zlib1g-dev
+          mkdir -p /home/runner/bin
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /home/runner/bin/repo
+          chmod a+x /home/runner/bin/repo
+          echo "/home/runner/bin" >> $GITHUB_PATH
           git config --global user.name "Vishal"
           git config --global user.email "vishal@users.noreply.github.com"
+          git config --global color.ui false
 
-      - name: Sync OrangeFox fox_16.0 Manifest
+      - name: Sync OrangeFox fox_16.0 & Device Tree
         run: |
-          mkdir -p ~/orangefox_16
-          cd ~/orangefox_16
+          mkdir -p /home/runner/orangefox_16
+          cd /home/runner/orangefox_16
           repo init -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0 --depth=1
-          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
-          git clone https://github.com/iamimmanuelraj/ofox_device_xiaomi_jasmine_sprout.git -b fox_16.0 device/xiaomi/jasmine_sprout
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
+          git clone --depth=1 -b fox_16.0 https://github.com/iamimmanuelraj/ofox_device_xiaomi_jasmine_sprout.git device/xiaomi/jasmine_sprout
+          df -h /
+
+      - name: Patch Soong to Honor GOMEMLIMIT & GOGC
+        run: |
+          cd /home/runner/orangefox_16
+          python3 - << 'EOF'
+          from pathlib import Path
+          p = Path("build/soong/ui/build/soong.go")
+          txt = p.read_text()
+          target = "invocationEnv := make(map[string]string)"
+          patch = '''invocationEnv := make(map[string]string)
+          	for _, envVarName := range []string{"GOMEMLIMIT", "GOGC"} {
+          		if v := os.Getenv(envVarName); v != "" {
+          			invocationEnv[envVarName] = v
+          		}
+          	}'''
+          if "GOMEMLIMIT" not in txt:
+              assert target in txt, "Expected invocationEnv line not found in soong.go"
+              txt = txt.replace(target, patch, 1)
+              p.write_text(txt)
+              print("Successfully patched build/soong/ui/build/soong.go")
+          else:
+              print("GOMEMLIMIT forwarding already present")
+          EOF
+          grep -n -A 5 "GOMEMLIMIT" build/soong/ui/build/soong.go
 
       - name: Build OrangeFox Boot Image
         run: |
-          cd ~/orangefox_16
+          cd /home/runner/orangefox_16
+          (
+            while true; do
+              sleep 60
+              echo "[HEARTBEAT $(date +%H:%M:%S)] $(free -h | awk '/Mem:/{printf "RAM:%s/%s ",$3,$2} /Swap:/{printf "Swap:%s/%s ",$3,$2}') $(df -h / | awk 'NR==2{printf "DiskFree:%s(%s)",$4,$5}')"
+            done
+          ) &
+          HB_PID=$!
+          trap "kill $HB_PID 2>/dev/null || true" EXIT
+
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE=jasmine_sprout
           export LC_ALL=C
+          export GOMEMLIMIT=11GiB
+          export GOGC=50
           source build/envsetup.sh
           lunch twrp_jasmine_sprout-bp2a-eng
           mka -j2 adbd bootimage
 
-      - name: Upload Built OrangeFox Image
+      - name: Upload Built OrangeFox Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: OrangeFox-R12.0-Unofficial-jasmine
-          path: ~/orangefox_16/out/target/product/jasmine_sprout/*.img
+          path: |
+            /home/runner/orangefox_16/out/target/product/jasmine_sprout/OrangeFox-*.img
+            /home/runner/orangefox_16/out/target/product/jasmine_sprout/OrangeFox-*.zip
+            /home/runner/orangefox_16/out/target/product/jasmine_sprout/*.md5
+            /home/runner/orangefox_16/out/target/product/jasmine_sprout/boot.img
           if-no-files-found: error
