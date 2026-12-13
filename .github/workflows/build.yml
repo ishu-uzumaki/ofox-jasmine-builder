@@ -28,11 +28,11 @@ jobs:
           sudo apt-get clean
           df -h /
 
-      - name: Configure 20GB Swap & Protect Runner Agent
+      - name: Configure 12GB Swap & Protect Runner Agent
         run: |
           sudo swapoff -a || true
           sudo rm -f /swapfile /mnt/swapfile
-          sudo fallocate -l 20G /swapfile
+          sudo fallocate -l 12G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
@@ -74,13 +74,16 @@ jobs:
           git clone --depth=1 -b fox_16.0 https://github.com/iamimmanuelraj/ofox_device_xiaomi_jasmine_sprout.git device/xiaomi/jasmine_sprout
           df -h /
 
-      - name: Patch Soong to Honor GOMEMLIMIT & GOGC
+      - name: Patch Soong & Strip Obsolete OrangeFox Flags
         run: |
           cd /home/runner/orangefox_16
           python3 - << 'EOF'
+          import re
           from pathlib import Path
-          p = Path("build/soong/ui/build/soong.go")
-          txt = p.read_text()
+
+          # 1. Forward GOMEMLIMIT & GOGC into Soong
+          soong_path = Path("build/soong/ui/build/soong.go")
+          soong_txt = soong_path.read_text()
           target = "invocationEnv := make(map[string]string)"
           patch = '''invocationEnv := make(map[string]string)
           	for _, envVarName := range []string{"GOMEMLIMIT", "GOGC"} {
@@ -88,15 +91,51 @@ jobs:
           			invocationEnv[envVarName] = v
           		}
           	}'''
-          if "GOMEMLIMIT" not in txt:
-              assert target in txt, "Expected invocationEnv line not found in soong.go"
-              txt = txt.replace(target, patch, 1)
-              p.write_text(txt)
-              print("Successfully patched build/soong/ui/build/soong.go")
-          else:
-              print("GOMEMLIMIT forwarding already present")
+          if "GOMEMLIMIT" not in soong_txt:
+              assert target in soong_txt, "Expected invocationEnv line not found in soong.go"
+              soong_path.write_text(soong_txt.replace(target, patch, 1))
+              print("Patched build/soong/ui/build/soong.go")
+
+          # 2. Detect every obsolete/deprecated FOX_/OF_ error in orangefox.mk
+          ofox_mk = Path("bootable/recovery/orangefox.mk")
+          lines = ofox_mk.read_text(errors="ignore").splitlines()
+          obsolete = {"FOX_USE_NANO_EDITOR"}
+          keywords = ("obsolete", "deprecated", "removed", "no longer", "not supported", "unsupported")
+
+          for i, line in enumerate(lines):
+              low = line.lower()
+              if "$(error" in line and any(k in low for k in keywords):
+                  m = re.search(r'\$\(error\s+["\']?((?:FOX|OF)_[A-Z0-9_]+)\b', line)
+                  if m:
+                      obsolete.add(m.group(1))
+                  else:
+                      for prev in reversed(lines[max(0, i - 3):i]):
+                          conds = re.findall(r'(?:ifdef|ifeq|ifneq)\s+[^#\n]*?\b((?:FOX|OF)_[A-Z0-9_]+)\b', prev)
+                          if conds:
+                              obsolete.update(conds)
+                              break
+
+          print("Obsolete flags checked:", sorted(obsolete))
+
+          # 3. Comment out any matching flags in the jasmine_sprout device tree
+          dev_dir = Path("device/xiaomi/jasmine_sprout")
+          for f in list(dev_dir.rglob("*.sh")) + list(dev_dir.rglob("*.mk")):
+              orig = f.read_text(errors="ignore").splitlines()
+              out = []
+              changed = False
+              for line in orig:
+                  stripped = line.lstrip()
+                  if not stripped.startswith("#"):
+                      m = re.match(r'^(?:export\s+)?((?:FOX|OF)_[A-Z0-9_]+)\s*(?::=|\?=|\+=|=)', stripped)
+                      if m and m.group(1) in obsolete:
+                          print(f"Removed obsolete flag in {f}: {stripped}")
+                          out.append(f"# [auto-removed] {line}")
+                          changed = True
+                          continue
+                  out.append(line)
+              if changed:
+                  f.write_text("\n".join(out) + "\n")
           EOF
-          grep -n -A 5 "GOMEMLIMIT" build/soong/ui/build/soong.go
 
       - name: Build OrangeFox Boot Image
         run: |
