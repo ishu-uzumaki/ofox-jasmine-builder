@@ -15,15 +15,15 @@ jobs:
           sudo docker image prune --all --force || true
           df -h
 
-      - name: Configure 24GB Swap
+      - name: Configure 32GB Swap
         run: |
           sudo swapoff -a
           sudo rm -f /swapfile
-          sudo fallocate -l 24G /swapfile
+          sudo fallocate -l 32G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
-          sudo sysctl vm.swappiness=60
+          sudo sysctl vm.swappiness=85
           sudo sysctl vm.overcommit_memory=1
           free -h
 
@@ -44,11 +44,11 @@ jobs:
           git config --global user.name "Vishal"
           git config --global user.email "vishal@users.noreply.github.com"
 
-      - name: Sync OrangeFox Manifest
+      - name: Sync OrangeFox fox_16.0 Manifest
         run: |
           mkdir -p ~/orangefox_16
           cd ~/orangefox_16
-          repo init -u https://gitlab.com/OrangeFox/sync.git -b fox_14.1 --depth=1
+          repo init -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0 --depth=1
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
           git clone https://github.com/iamimmanuelraj/ofox_device_xiaomi_jasmine_sprout.git -b fox_16.0 device/xiaomi/jasmine_sprout
 
@@ -58,8 +58,6 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE=jasmine_sprout
           export LC_ALL=C
-          export GOGC=40
-          export GOMEMLIMIT=11GiB
           source build/envsetup.sh
           lunch twrp_jasmine_sprout-bp2a-eng
           mka -j2 adbd bootimage
