@@ -74,7 +74,7 @@ jobs:
           git clone --depth=1 -b fox_16.0 https://github.com/iamimmanuelraj/ofox_device_xiaomi_jasmine_sprout.git device/xiaomi/jasmine_sprout
           df -h /
 
-      - name: Patch Soong & Strip Obsolete OrangeFox Flags
+      - name: Patch Soong, Fix Device Codename & Strip Obsolete Flags
         run: |
           cd /home/runner/orangefox_16
           python3 - << 'EOF'
@@ -117,7 +117,7 @@ jobs:
 
           print("Obsolete flags checked:", sorted(obsolete))
 
-          # 3. Comment out any matching flags in the jasmine_sprout device tree
+          # 3. Strip obsolete flags & fix jasmine-only codename asserts in device tree
           dev_dir = Path("device/xiaomi/jasmine_sprout")
           for f in list(dev_dir.rglob("*.sh")) + list(dev_dir.rglob("*.mk")):
               orig = f.read_text(errors="ignore").splitlines()
@@ -126,15 +126,48 @@ jobs:
               for line in orig:
                   stripped = line.lstrip()
                   if not stripped.startswith("#"):
+                      if any(k in stripped for k in ("TARGET_DEVICE", "FOX_BUILD_DEVICE", "FOX_TARGET_DEVICES", "OF_TARGET_DEVICES")):
+                          print(f"[DT FLAG] {f}: {stripped}")
                       m = re.match(r'^(?:export\s+)?((?:FOX|OF)_[A-Z0-9_]+)\s*(?::=|\?=|\+=|=)', stripped)
                       if m and m.group(1) in obsolete:
                           print(f"Removed obsolete flag in {f}: {stripped}")
                           out.append(f"# [auto-removed] {line}")
                           changed = True
                           continue
+                      # Fix hardcoded jasmine-only device asserts
+                      new_line = re.sub(
+                          r'((?:export\s+)?TARGET_DEVICE_ALT\s*(?::=|\?=|=)\s*["\']?)jasmine(["\']?(?:\s|$))',
+                          r'\1jasmine_sprout\2',
+                          line,
+                      )
+                      new_line = re.sub(
+                          r'((?:export\s+)?(?:FOX|OF)_TARGET_DEVICES\s*(?::=|\?=|=)\s*["\']?)jasmine(["\']?(?:\s|$))',
+                          r'\1jasmine,jasmine_sprout\2',
+                          new_line,
+                      )
+                      if new_line != line:
+                          print(f"Patched codename in {f}: {new_line.strip()}")
+                          out.append(new_line)
+                          changed = True
+                          continue
                   out.append(line)
               if changed:
                   f.write_text("\n".join(out) + "\n")
+
+          # 4. Generate safe ramdisk size-reduction flags (skipping obsolete ones)
+          candidates = [
+              ("FOX_DELETE_AROMAFM", "1"),
+              ("FOX_DRASTIC_SIZE_REDUCTION", "1"),
+              ("FOX_REMOVE_AAPT", "1"),
+          ]
+          extra = []
+          for k, v in candidates:
+              if k not in obsolete:
+                  extra.append(f'export {k}="{v}"')
+              else:
+                  print(f"Skipped obsolete size flag: {k}")
+          Path("/tmp/fox_extra_flags.sh").write_text("\n".join(extra) + "\n")
+          print("Active extra flags:\n" + "\n".join(extra))
           EOF
 
       - name: Build OrangeFox Boot Image
@@ -150,18 +183,32 @@ jobs:
           trap "kill $HB_PID 2>/dev/null || true" EXIT
 
           export ALLOW_MISSING_DEPENDENCIES=true
-          export FOX_BUILD_DEVICE=jasmine_sprout
           export LC_ALL=C
           export GOMEMLIMIT=11GiB
           export GOGC=50
           source build/envsetup.sh
+
+          # Set codename & size-reduction flags AFTER envsetup.sh so vendorsetup.sh cannot overwrite them
+          export FOX_BUILD_DEVICE="jasmine_sprout"
+          export TARGET_DEVICE_ALT="jasmine"
+          export FOX_TARGET_DEVICES="jasmine_sprout,jasmine"
+          source /tmp/fox_extra_flags.sh
+
           lunch twrp_jasmine_sprout-bp2a-eng
           mka -j2 adbd bootimage
+
+      - name: Verify Output Sizes & Installer Codename Assert
+        run: |
+          OUT_DIR="/home/runner/orangefox_16/out/target/product/jasmine_sprout"
+          ls -lh "$OUT_DIR"/OrangeFox-*.img "$OUT_DIR"/OrangeFox-*.zip "$OUT_DIR"/boot.img
+          ZIP_FILE=$(ls "$OUT_DIR"/OrangeFox-*.zip | head -n 1)
+          echo "=== Verifying update-binary inside $ZIP_FILE ==="
+          unzip -p "$ZIP_FILE" META-INF/com/google/android/update-binary | grep -E '^(TARGET_DEVICE|TARGET_DEVICE_ALT)='
 
       - name: Upload Built OrangeFox Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OrangeFox-R12.0-Unofficial-jasmine
+          name: OrangeFox-R12.0-Unofficial-jasmine_sprout
           path: |
             /home/runner/orangefox_16/out/target/product/jasmine_sprout/OrangeFox-*.img
             /home/runner/orangefox_16/out/target/product/jasmine_sprout/OrangeFox-*.zip
